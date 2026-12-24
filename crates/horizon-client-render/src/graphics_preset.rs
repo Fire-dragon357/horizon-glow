@@ -28,6 +28,7 @@ struct Table {
     /// Far terrain's range in chunks; 0 is off.
     lod_distance: u32,
     opaque_ice: bool,
+    greedy_meshing: bool,
     dither_cutout_mips: bool,
 }
 
@@ -46,6 +47,7 @@ fn table(preset: Preset) -> Option<Table> {
             weather_radius: 3,
             lod_distance: 0,
             opaque_ice: true,
+            greedy_meshing: true,
             dither_cutout_mips: false,
         },
         Preset::Performance => Table {
@@ -61,6 +63,7 @@ fn table(preset: Preset) -> Option<Table> {
             weather_radius: 3,
             lod_distance: 0,
             opaque_ice: false,
+            greedy_meshing: true,
             dither_cutout_mips: false,
         },
         Preset::Balanced => Table {
@@ -76,6 +79,7 @@ fn table(preset: Preset) -> Option<Table> {
             weather_radius: 5,
             lod_distance: 0,
             opaque_ice: false,
+            greedy_meshing: false,
             dither_cutout_mips: false,
         },
         Preset::Quality => Table {
@@ -91,6 +95,7 @@ fn table(preset: Preset) -> Option<Table> {
             weather_radius: 10,
             lod_distance: 64,
             opaque_ice: false,
+            greedy_meshing: false,
             dither_cutout_mips: false,
         },
         Preset::Ultra => Table {
@@ -106,6 +111,7 @@ fn table(preset: Preset) -> Option<Table> {
             weather_radius: 10,
             lod_distance: 128,
             opaque_ice: false,
+            greedy_meshing: false,
             dither_cutout_mips: true,
         },
         Preset::Custom => return None,
@@ -134,6 +140,7 @@ pub fn apply_preset(preset: Preset, s: &mut Settings) {
     g.entity_culling = EntityCullingMode::Asynchronous;
     g.particle_culling = ParticleCullingMode::Asynchronous;
     g.opaque_ice = t.opaque_ice;
+    g.greedy_meshing = t.greedy_meshing;
     g.cache_shulker_boxes = true;
     g.cache_signs = true;
     g.cache_decorated_pots = true;

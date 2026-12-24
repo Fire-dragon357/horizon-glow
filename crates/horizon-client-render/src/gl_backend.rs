@@ -46,6 +46,26 @@ void main() {
 }
 "#;
 
+pub const PACKED_TERRAIN_VERTEX_SHADER_330: &str = r#"#version 330 core
+layout(location = 0) in uvec3 in_position;
+layout(location = 1) in uvec2 in_uv;
+layout(location = 2) in uint in_packed;
+uniform mat4 u_view_projection;
+uniform vec3 u_section_origin;
+out vec2 v_uv;
+out vec4 v_color;
+
+void main() {
+    vec3 position = vec3(in_position) / 16.0;
+    v_uv = vec2(in_uv) / vec2(32768.0);
+    v_color = vec4(float((in_packed >> 24u) & 255u) / 255.0,
+                   float((in_packed >> 16u) & 255u) / 255.0,
+                   float((in_packed >> 8u) & 255u) / 255.0,
+                   float(in_packed & 255u) / 255.0);
+    gl_Position = u_view_projection * vec4(u_section_origin + position, 1.0);
+}
+"#;
+
 /// Clamp a render-distance setting to the inexpensive legacy range.
 pub fn legacy_render_distance(value: i32) -> i32 {
     value.clamp(MIN_LEGACY_RENDER_DISTANCE, MAX_LEGACY_RENDER_DISTANCE)
@@ -124,6 +144,106 @@ impl TerrainVertex330 {
     }
 }
 
+        /// Integer-packed 12-byte OpenGL terrain vertex.
+        ///
+        /// Position coordinates are stored in 1/16-block fixed point (12 bits per axis).
+        /// UV coordinates remain in 16-bit fixed point and are decoded by the GLSL 330
+        /// vertex shader.  This keeps the u32 attributes legal on GLSL 330 Core.
+        #[repr(C)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+        pub struct PackedTerrainVertex330 {
+            pub position: [u32; 3],
+            pub uv: [u32; 2],
+            pub packed: u32,
+        }
+
+        impl PackedTerrainVertex330 {
+            #[inline]
+            pub fn pack_position([x, y, z]: [f32; 3]) -> [u32; 3] {
+                [x, y, z].map(|v| ((v * 16.0).round() as i32 & 0x0fff) as u32)
+            }
+
+            #[inline]
+            pub fn from_native(vertex: &crate::mesher::TerrainVertex) -> Self {
+                Self {
+                    position: Self::pack_position(vertex.pos),
+                    uv: [
+                        u32::from(vertex.uv[0]),
+                        u32::from(vertex.uv[1]),
+                    ],
+                    packed: vertex.color,
+                }
+            }
+        }
+
+        pub fn pack_terrain_vertices(vertices: &[crate::mesher::TerrainVertex]) -> Vec<PackedTerrainVertex330> {
+            vertices
+                .iter()
+                .map(PackedTerrainVertex330::from_native)
+                .collect()
+        }
+
+        /// One maximal rectangle found in a binary occupancy mask.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct BinaryGreedyRect {
+            pub x: usize,
+            pub y: usize,
+            pub width: usize,
+            pub height: usize,
+        }
+
+        /// Finds maximal rectangles in a row-major binary mask using 64-bit bit operations.
+        ///
+        /// Each row is a 64-column mask.  This is the CPU-side primitive used to turn
+        /// coplanar voxel faces into a small set of quads for low-end hardware.
+        pub fn binary_greedy_rectangles(mask: &[u64]) -> Vec<BinaryGreedyRect> {
+            let mut active: Vec<BinaryGreedyRect> = Vec::new();
+            let mut out = Vec::new();
+            for (row, &bits) in mask.iter().enumerate() {
+                let mut runs = Vec::<(usize, usize)>::new();
+                let mut col = 0usize;
+                while col < 64 {
+                    if ((bits >> col) & 1) == 0 {
+                        col += 1;
+                        continue;
+                    }
+                    let start = col;
+                    while col < 64 && ((bits >> col) & 1) != 0 {
+                        col += 1;
+                    }
+                    runs.push((start, col - start));
+                }
+
+                let mut next = Vec::<BinaryGreedyRect>::new();
+                for &(x, width) in &runs {
+                    if let Some(rect) = active.iter().find(|r| r.x == x && r.width == width) {
+                        next.push(BinaryGreedyRect {
+                            x,
+                            y: rect.y,
+                            width,
+                            height: rect.height + 1,
+                        });
+                    } else {
+                        next.push(BinaryGreedyRect {
+                            x,
+                            y: row,
+                            width,
+                            height: 1,
+                        });
+                    }
+                }
+                for rect in active {
+                    if !next.iter().any(|r| r.x == rect.x && r.width == rect.width) {
+                        out.push(rect);
+                    }
+                }
+                active = next;
+            }
+            out.extend(active);
+            out
+        }
+}
+
 /// Gathers only the compact, visible section vertices needed by the GL 3.3 path.
 pub fn compact_terrain_vertices(vertices: &[crate::mesher::TerrainVertex]) -> Vec<TerrainVertex330> {
     vertices
@@ -154,6 +274,115 @@ pub struct OpenGl33Backend {
     clear_color: [f32; 4],
     depth_enabled: bool,
     blend_enabled: bool,
+    chunk_pool: ChunkGpuPool,
+    chunk_batch: ChunkBatch,
+}
+
+/// A reusable GPU chunk buffer pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkGpuSlot {
+    pub chunk_key: u64,
+    pub vao: u32,
+    pub vbo: u32,
+    pub ebo: u32,
+    pub vertex_capacity: usize,
+    pub index_capacity: usize,
+}
+
+/// Chunk-pool bookkeeping.  Movement reuses live GPU slots instead of deleting
+/// and recreating VBO/EBO objects for every streamed section.
+#[derive(Debug, Default)]
+pub struct ChunkGpuPool {
+    slots: Vec<ChunkGpuSlot>,
+}
+
+impl ChunkGpuPool {
+    pub fn slots(&self) -> &[ChunkGpuSlot] {
+        &self.slots
+    }
+
+    pub fn acquire(&mut self, chunk_key: u64) -> Option<usize> {
+        if let Some(index) = self
+            .slots
+            .iter()
+            .position(|slot| slot.chunk_key == chunk_key)
+        {
+            return Some(index);
+        }
+        let index = self
+            .slots
+            .iter()
+            .position(|slot| slot.chunk_key == u64::MAX);
+        if let Some(index) = index {
+            self.slots[index].chunk_key = chunk_key;
+            return Some(index);
+        }
+        None
+    }
+
+    pub fn insert_free_slot(&mut self, slot: ChunkGpuSlot) {
+        self.slots.push(slot);
+    }
+
+    pub fn release(&mut self, chunk_key: u64) {
+        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.chunk_key == chunk_key) {
+            slot.chunk_key = u64::MAX;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+/// One chunk draw submitted to a batched frame pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkBatchEntry {
+    pub section_origin: [i32; 3],
+    pub index_count: i32,
+    pub vao: u32,
+}
+
+/// Batched visible chunks share shader state and are issued with one loop over
+/// compact draw entries instead of one render setup per chunk.
+#[derive(Debug, Default)]
+pub struct ChunkBatch {
+    entries: Vec<ChunkBatchEntry>,
+}
+
+impl ChunkBatch {
+    pub fn push(&mut self, entry: ChunkBatchEntry) {
+        self.entries.push(entry);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn entries(&self) -> &[ChunkBatchEntry] {
+        &self.entries
+    }
+
+    pub fn draw_calls(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn retain_visible(&mut self, frustum: &Frustum) {
+        self.entries.retain(|entry| {
+            frustum.contains_box(
+                entry.section_origin.map(|v| v as f32),
+                [
+                    entry.section_origin[0] as f32 + 16.0,
+                    entry.section_origin[1] as f32 + 16.0,
+                    entry.section_origin[2] as f32 + 16.0,
+                ],
+            )
+        });
+    }
 }
 
 /// Window-context defaults for the glutin 0.32 migration.
@@ -215,6 +444,8 @@ impl OpenGl33Backend {
             clear_color: [0.0, 0.0, 0.0, 1.0],
             depth_enabled: false,
             blend_enabled: false,
+            chunk_pool: ChunkGpuPool::default(),
+            chunk_batch: ChunkBatch::default(),
         }
     }
 
@@ -224,6 +455,132 @@ impl OpenGl33Backend {
 
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    pub fn chunk_pool(&self) -> &ChunkGpuPool {
+        &self.chunk_pool
+    }
+
+    pub fn chunk_pool_mut(&mut self) -> &mut ChunkGpuPool {
+        &mut self.chunk_pool
+    }
+
+    pub fn chunk_batch(&self) -> &ChunkBatch {
+        &self.chunk_batch
+    }
+
+    pub fn chunk_batch_mut(&mut self) -> &mut ChunkBatch {
+        &mut self.chunk_batch
+    }
+
+    /// Creates or reuses a chunk VAO/VBO/EBO slot.
+    pub fn acquire_chunk_slot(
+        &mut self,
+        chunk_key: u64,
+        vertex_capacity: usize,
+        index_capacity: usize,
+    ) -> Result<usize, String> {
+        if let Some(index) = self.chunk_pool.acquire(chunk_key) {
+            return Ok(index);
+        }
+        unsafe {
+            let vao = self.gl.create_vertex_array().map_err(|e| e.to_string())?;
+            let vbo = self.gl.create_buffer().map_err(|e| e.to_string())?;
+            let ebo = self.gl.create_buffer().map_err(|e| e.to_string())?;
+            let slot = ChunkGpuSlot {
+                chunk_key,
+                vao: vao.0,
+                vbo: vbo.0,
+                ebo: ebo.0,
+                vertex_capacity,
+                index_capacity,
+            };
+            self.chunk_pool.insert_free_slot(slot);
+            Ok(self.chunk_pool.len().saturating_sub(1))
+        }
+    }
+
+    /// Uploads into a pooled slot.  Existing allocation is reused when capacity
+    /// is sufficient; larger meshes resize the buffer once in place.
+    pub fn upload_chunk(
+        &mut self,
+        slot_index: usize,
+        vertices: &[PackedTerrainVertex330],
+        indices: &[u32],
+    ) -> Result<(), String> {
+        let slot = self
+            .chunk_pool
+            .slots
+            .get_mut(slot_index)
+            .ok_or("invalid chunk pool slot")?;
+        let vao = glow::NativeVertexArray(slot.vao);
+        let vbo = glow::NativeBuffer(slot.vbo);
+        let ebo = glow::NativeBuffer(slot.ebo);
+        let vertex_bytes = vertices.len().saturating_mul(std::mem::size_of::<PackedTerrainVertex330>());
+        let index_bytes = indices.len().saturating_mul(std::mem::size_of::<u32>());
+        unsafe {
+            self.gl.bind_vertex_array(Some(vao));
+            self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            if vertex_bytes <= slot.vertex_capacity.saturating_mul(std::mem::size_of::<PackedTerrainVertex330>())
+            {
+                self.gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::cast_slice(vertices));
+            } else {
+                self.gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    bytemuck::cast_slice(vertices),
+                    glow::DYNAMIC_DRAW,
+                );
+                slot.vertex_capacity = vertices.len();
+            }
+
+            let position_offset = std::mem::offset_of!(PackedTerrainVertex330, position) as i32;
+            let uv_offset = std::mem::offset_of!(PackedTerrainVertex330, uv) as i32;
+            let packed_offset = std::mem::offset_of!(PackedTerrainVertex330, packed) as i32;
+            let stride = std::mem::size_of::<PackedTerrainVertex330>() as i32;
+            self.gl.enable_vertex_attrib_array(0);
+            self.gl.vertex_attrib_i_pointer(0, 3, glow::UNSIGNED_INT, stride, position_offset);
+            self.gl.enable_vertex_attrib_array(1);
+            self.gl.vertex_attrib_i_pointer(1, 2, glow::UNSIGNED_INT, stride, uv_offset);
+            self.gl.enable_vertex_attrib_array(2);
+            self.gl.vertex_attrib_i_pointer(2, 1, glow::UNSIGNED_INT, stride, packed_offset);
+
+            self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
+            if index_bytes <= slot.index_capacity.saturating_mul(std::mem::size_of::<u32>())
+            {
+                self.gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, 0, bytemuck::cast_slice(indices));
+            } else {
+                self.gl.buffer_data_u8_slice(
+                    glow::ELEMENT_ARRAY_BUFFER,
+                    bytemuck::cast_slice(indices),
+                    glow::DYNAMIC_DRAW,
+                );
+                slot.index_capacity = indices.len();
+            }
+            self.gl.bind_vertex_array(None);
+        }
+        Ok(())
+    }
+
+    /// Draws the compact batch with one shader setup and a loop over pooled VAOs.
+    pub fn draw_chunk_batch(&mut self, origin_location: glow::UniformLocation) {
+        unsafe {
+            for entry in &self.chunk_batch.entries {
+                self.gl.bind_vertex_array(Some(glow::NativeVertexArray(entry.vao)));
+                self.gl.uniform_3_f32(
+                    origin_location,
+                    entry.section_origin[0] as f32,
+                    entry.section_origin[1] as f32,
+                    entry.section_origin[2] as f32,
+                );
+                self.gl.draw_elements(
+                    glow::TRIANGLES,
+                    entry.index_count,
+                    glow::UNSIGNED_INT,
+                    0,
+                );
+            }
+            self.gl.bind_vertex_array(None);
+        }
     }
 
     pub fn set_clear_color(&mut self, red: f32, green: f32, blue: f32, alpha: f32) {
@@ -400,5 +757,56 @@ mod tests {
     fn shaders_declare_opengl_330_core() {
         assert!(TERRAIN_VERTEX_SHADER_330.starts_with(OPENGL_33_CORE_GLSL));
         assert!(TERRAIN_FRAGMENT_SHADER_330.starts_with(OPENGL_33_CORE_GLSL));
+        assert!(PACKED_TERRAIN_VERTEX_SHADER_330.starts_with(OPENGL_33_CORE_GLSL));
+        assert!(PACKED_TERRAIN_VERTEX_SHADER_330.contains("in uvec3"));
+    }
+
+    #[test]
+    fn binary_greedy_merges_a_solid_rectangle() {
+        let mut mask = [0u64; 4];
+        for row in 0..2 {
+            mask[row] = 0b1111;
+        }
+        assert_eq!(
+            binary_greedy_rectangles(&mask),
+            vec![BinaryGreedyRect {
+                x: 0,
+                y: 0,
+                width: 4,
+                height: 2,
+            }]
+        );
+    }
+
+    #[test]
+    fn packed_vertex_keeps_position_uv_and_color_as_u32() {
+        let native = crate::mesher::TerrainVertex::new(
+            [1.125, 2.5, 15.9375],
+            [0.25, 0.75],
+            3,
+            0x80ff_00a1,
+            0xf000,
+        );
+        let packed = PackedTerrainVertex330::from_native(&native);
+        assert_eq!(packed.position, [18, 40, 255]);
+        assert_eq!(packed.uv, [8192, 24576]);
+        assert_eq!(packed.packed, 0x80ff_00a1);
+    }
+
+    #[test]
+    fn chunk_pool_reuses_released_slot() {
+        let mut pool = ChunkGpuPool::default();
+        pool.insert_free_slot(ChunkGpuSlot {
+            chunk_key: u64::MAX,
+            vao: 1,
+            vbo: 2,
+            ebo: 3,
+            vertex_capacity: 1024,
+            index_capacity: 2048,
+        });
+        assert_eq!(pool.acquire(42), Some(0));
+        pool.release(42);
+        assert_eq!(pool.acquire(99), Some(0));
+        assert_eq!(pool.slots()[0].chunk_key, 99);
     }
 }
