@@ -166,6 +166,13 @@ pub enum HardwareTier {
 
 fn is_legacy_intel_hd(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
+    if lower.contains("celeron")
+        || lower.contains("bay trail")
+        || lower.contains("pentium n")
+        || lower.contains("n2830")
+    {
+        return true;
+    }
     if !lower.contains("intel") {
         return false;
     }
@@ -263,6 +270,19 @@ mod tier_tests {
         assert_eq!(s.render_distance, 6);
         assert_eq!(s.simulation_distance, 5);
         assert_eq!(s.horizon.resolution_scale, 75);
+    }
+
+    #[test]
+    fn celeron_n2830_selects_ultra_low_gl_tier() {
+        let bay_trail = adapter(
+            "Intel(R) Celeron(R) CPU N2830",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Gl,
+        );
+        assert_eq!(
+            detect_hardware_tier(&bay_trail, Some(2 << 30)),
+            HardwareTier::UltraLowLegacyGl
+        );
     }
 
     #[test]
