@@ -4,6 +4,7 @@
 //! through the services discovery document. The access token stays in this
 //! process's memory: it is never logged, printed or written anywhere.
 use std::{
+    io::Read as _,
     path::Path,
     sync::{Arc, Mutex, OnceLock, TryLockError},
     time::{Duration, Instant, SystemTime},
@@ -20,6 +21,8 @@ pub struct AuthSession {
     pub uuid: u128,
     pub xuid: Option<String>,
     access_token: String,
+    offline: bool,
+    ely: bool,
 }
 impl std::fmt::Debug for AuthSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -47,6 +50,8 @@ impl AuthSession {
             uuid,
             xuid: None,
             access_token: access_token.to_owned(),
+            offline: false,
+            ely: false,
         }
     }
 
@@ -68,14 +73,17 @@ impl AuthSession {
         let access_token = field("access_token")
             .filter(|t| !t.is_empty())
             .ok_or("the session has no access token")?;
-        if field("user_type").is_some_and(|t| t != "msa") {
-            return Err("the session is not a Microsoft account session".into());
+        let user_type = field("user_type").unwrap_or("msa");
+        if !matches!(user_type, "msa" | "ely" | "offline") {
+            return Err("the session has an unsupported account type".into());
         }
         Ok(Self {
             name: name.to_owned(),
             uuid,
             xuid: field("xuid").map(str::to_owned),
             access_token: access_token.to_owned(),
+            offline: user_type == "offline",
+            ely: user_type == "ely",
         })
     }
     /// Read the session file the launcher wrote and delete it at once. It
@@ -446,6 +454,29 @@ fn with_one_retry(
 /// account is joining the server whose hash is `server_hash`. Horizon tries
 /// twice when the service doesn't answer; vanilla asks the player to.
 pub fn join_server(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
+    if session.offline {
+        return Ok(());
+    }
+    if session.ely {
+        let body = serde_json::json!({
+            "accessToken": session.access_token,
+            "selectedProfile": format!("{:032x}", session.uuid),
+            "serverId": server_hash,
+        });
+        return match agent()
+            .post("https://authserver.ely.by/session/minecraft/join")
+            .set("Content-Type", "application/json; charset=utf-8")
+            .send_string(&body.to_string())
+        {
+            Ok(_) => Ok(()),
+            Err(ureq::Error::Status(status, response)) => {
+                let mut body = String::new();
+                let _ = response.into_reader().read_to_string(&mut body);
+                Err(JoinError::from_response(status, &body))
+            }
+            Err(ureq::Error::Transport(_)) => Err(JoinError::Unavailable),
+        };
+    }
     with_one_retry(
         || join_server_once(session, server_hash),
         Duration::from_millis(500),
@@ -960,6 +991,10 @@ mod tests {
         assert!(AuthSession::parse(r#"{"name":"A","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"t","user_type":"legacy"}"#).is_err());
         let s = AuthSession::parse(r#"{"name":"A","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"t","xuid":"25"}"#).unwrap();
         assert_eq!(s.xuid.as_deref(), Some("25"));
+        let offline = AuthSession::parse(r#"{"name":"Player","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"-","user_type":"offline"}"#).unwrap();
+        assert!(offline.offline);
+        let ely = AuthSession::parse(r#"{"name":"ElyPlayer","uuid":"069a79f444e94726a5befca90e38aaf5","access_token":"t","user_type":"ely"}"#).unwrap();
+        assert!(ely.ely);
     }
 
     #[test]

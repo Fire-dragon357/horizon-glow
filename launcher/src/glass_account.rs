@@ -38,11 +38,20 @@ impl Launcher {
     fn glass_who_plays(&self) -> Div {
         let t = self.theme;
         let (uuid, name, status) = match self.accounts.selected() {
-            Some(a) => (
-                Some(a.uuid.clone()),
-                a.name.clone(),
-                (Tone::Live, tr("Microsoft account · online servers too")),
-            ),
+            Some(a) => {
+                let label = match account::provider_for(account::store(), &a.uuid) {
+                    account::AccountProvider::Microsoft => {
+                        tr("Microsoft account · online servers too")
+                    }
+                    account::AccountProvider::Ely => tr("Ely.by account · online servers too"),
+                    account::AccountProvider::Offline => tr("Offline account"),
+                };
+                (
+                    Some(a.uuid.clone()),
+                    a.name.clone(),
+                    (Tone::Live, label),
+                )
+            }
             None => (
                 None,
                 tr("Sign in with Microsoft").to_string(),
@@ -196,5 +205,184 @@ impl Launcher {
                         )),
                 )
             })
+            .child(
+                div()
+                    .mt(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("Sign in with Ely.by")),
+                    )
+                    .child({
+                        let field = div()
+                            .id("ely-username")
+                            .h(px(40.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(radius::ROW))
+                            .bg(white(0.07))
+                            .cursor_text()
+                            .child(line_edit::content(
+                                &self.ely_username,
+                                &t,
+                                self.ely_username_focused,
+                                false,
+                                false,
+                                "Ely.by username or email",
+                            ))
+                            .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.ely_username_focus.focus(window);
+                                this.ely_username_focused = true;
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                match line_edit::handle(&mut this.ely_username, ev, cx) {
+                                    line_edit::Key::Escape => window.blur(cx),
+                                    line_edit::Key::Pass => return,
+                                    _ => {}
+                                }
+                                cx.notify();
+                            }));
+                        crate::a11y::text_input(
+                            "ely-username",
+                            line_edit::mouse(field, cx, |this| &mut this.ely_username),
+                            tr("Ely.by username or email"),
+                            self.ely_username.text().to_string(),
+                        )
+                    })
+                    .child({
+                        let field = div()
+                            .id("ely-password")
+                            .h(px(40.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(radius::ROW))
+                            .bg(white(0.07))
+                            .cursor_text()
+                            .child(line_edit::content(
+                                &self.ely_password,
+                                &t,
+                                self.ely_password_focused,
+                                false,
+                                true,
+                                "Ely.by password",
+                            ))
+                            .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.ely_password_focus.focus(window);
+                                this.ely_password_focused = true;
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                match line_edit::handle(&mut this.ely_password, ev, cx) {
+                                    line_edit::Key::Escape => window.blur(cx),
+                                    line_edit::Key::Pass => return,
+                                    _ => {}
+                                }
+                                cx.notify();
+                            }));
+                        crate::a11y::text_input(
+                            "ely-password",
+                            line_edit::mouse(field, cx, |this| &mut this.ely_password),
+                            tr("Ely.by password"),
+                            self.ely_password.text().to_string(),
+                        )
+                    })
+                    .child(
+                        keyboard(
+                            div()
+                                .id("glass-ely-sign-in")
+                                .h(px(40.))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::ROW))
+                                .bg(white(0.12))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .child(tr("Sign in with Ely.by")),
+                            &t,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.start_ely_sign_in(
+                                this.ely_username.text().to_string(),
+                                this.ely_password.take(),
+                            );
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("Play offline")),
+                    )
+                    .child({
+                        let field = div()
+                            .id("offline-username")
+                            .h(px(40.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(radius::ROW))
+                            .bg(white(0.07))
+                            .cursor_text()
+                            .child(line_edit::content(
+                                &self.offline_username,
+                                &t,
+                                self.offline_username_focused,
+                                false,
+                                false,
+                                "Offline username",
+                            ))
+                            .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                this.offline_username_focus.focus(window);
+                                this.offline_username_focused = true;
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                match line_edit::handle(&mut this.offline_username, ev, cx) {
+                                    line_edit::Key::Escape => window.blur(cx),
+                                    line_edit::Key::Pass => return,
+                                    _ => {}
+                                }
+                                cx.notify();
+                            }));
+                        crate::a11y::text_input(
+                            "offline-username",
+                            line_edit::mouse(field, cx, |this| &mut this.offline_username),
+                            tr("Offline username"),
+                            self.offline_username.text().to_string(),
+                        )
+                    })
+                    .child(
+                        keyboard(
+                            div()
+                                .id("glass-offline-play")
+                                .h(px(40.))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(radius::ROW))
+                                .bg(white(0.12))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .child(tr("Play offline")),
+                            &t,
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.start_offline_sign_in(this.offline_username.text().to_string());
+                            cx.notify();
+                        })),
+                    ),
+            )
     }
 }

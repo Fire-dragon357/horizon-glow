@@ -951,10 +951,22 @@ impl Launcher {
                 a.name.clone(),
                 Some(
                     div()
-                        .child(tr(if plays {
-                            "Microsoft account · plays"
-                        } else {
-                            "Microsoft account"
+                        .child(tr(match account::provider_for(account::store(), &a.uuid) {
+                            account::AccountProvider::Microsoft => if plays {
+                                "Microsoft account · plays"
+                            } else {
+                                "Microsoft account"
+                            },
+                            account::AccountProvider::Ely => if plays {
+                                "Ely.by account · plays"
+                            } else {
+                                "Ely.by account"
+                            },
+                            account::AccountProvider::Offline => if plays {
+                                "Offline account · plays"
+                            } else {
+                                "Offline account"
+                            },
                         }))
                         .child(account_status_line(status, progress, &t))
                         .when(!busy, |row| {

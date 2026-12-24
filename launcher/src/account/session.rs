@@ -436,6 +436,16 @@ pub fn join_server(who: &str, server_id: &str) -> Result<(), String> {
         .find(who)
         .cloned()
         .ok_or("Sign in with a Minecraft account first.")?;
+    let secrets = {
+        let _operation = lock(store()).map_err(|e| e.to_string())?;
+        read(store(), &account.uuid).map_err(|e| e.to_string())?
+    };
+    if secrets
+        .as_ref()
+        .is_some_and(|s| s.provider() == AccountProvider::Offline)
+    {
+        return Ok(());
+    }
     join_server_with(
         &Endpoints::live(),
         SESSION_SERVER,
@@ -463,6 +473,11 @@ pub(super) fn join_server_with(
     let secrets = {
         let _operation = lock(store)?;
         read(store, &account.uuid)?.ok_or("Sign in with a Minecraft account first.")?
+    };
+    let session = if secrets.provider() == AccountProvider::Ely {
+        "https://authserver.ely.by"
+    } else {
+        session
     };
     let body = json!({
         "accessToken": secrets.minecraft_token,

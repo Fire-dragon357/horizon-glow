@@ -1167,6 +1167,20 @@ impl Launcher {
         self.sign_in_state = Some(SignInState::Starting);
     }
 
+    pub(crate) fn start_ely_sign_in(&mut self, username: String, password: String) {
+        self.cancel_sign_in();
+        self.sign_in = Some(SignIn::start_ely(username, password));
+        self.sign_in_target = None;
+        self.sign_in_state = Some(SignInState::Starting);
+    }
+
+    pub(crate) fn start_offline_sign_in(&mut self, username: String) {
+        self.cancel_sign_in();
+        self.sign_in = Some(SignIn::start_offline(username));
+        self.sign_in_target = None;
+        self.sign_in_state = Some(SignInState::Starting);
+    }
+
     /// Whether the sign-in failed because this launcher's files were replaced while it runs: its
     /// button restarts the launcher instead of trying again.
     pub(crate) fn sign_in_needs_restart(&self) -> bool {

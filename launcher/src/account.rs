@@ -823,6 +823,15 @@ pub struct Account {
     pub cape: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountProvider {
+    #[default]
+    Microsoft,
+    Ely,
+    Offline,
+}
+
 /// The profile; none when the account has none (it doesn't own the game, or never made one).
 fn profile(ep: &Endpoints, token: &str) -> Result<Option<Account>, ServiceError> {
     let (status, v) = send(
@@ -895,6 +904,137 @@ impl std::fmt::Debug for Secrets {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Secrets(<hidden>)")
     }
+}
+
+const ELY_TOKEN_PREFIX: &str = "ely:";
+const OFFLINE_MARKER: &str = "offline:";
+
+impl Secrets {
+    pub fn provider(&self) -> AccountProvider {
+        if self.refresh_token.starts_with(ELY_TOKEN_PREFIX) {
+            AccountProvider::Ely
+        } else if self.refresh_token.starts_with(OFFLINE_MARKER) {
+            AccountProvider::Offline
+        } else {
+            AccountProvider::Microsoft
+        }
+    }
+
+    pub fn provider_for(store: &dyn SecretStore, uuid: &str) -> AccountProvider {
+        secrets_in(store, uuid)
+            .map(|secrets| secrets.provider())
+            .unwrap_or(AccountProvider::Microsoft)
+    }
+}
+
+/// Ely credentials are kept only for the Ely access token; the password is never stored.
+pub fn sign_in_ely(username: &str, password: &str) -> Result<(Account, Secrets), String> {
+    let username = username.trim();
+    if username.is_empty() {
+        return Err("Enter your Ely.by username or email.".into());
+    }
+    if password.is_empty() {
+        return Err("Enter your Ely.by password.".into());
+    }
+    let mut client = [0u8; 16];
+    getrandom::fill(&mut client).map_err(|e| e.to_string())?;
+    let client_token = format!(
+        "horizon-{}",
+        client.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let (status, v) = send(
+        request_to(
+            "POST",
+            "https://authserver.ely.by/api/authenticate",
+        ),
+        Some(Body::Json(json!({
+            "username": username,
+            "password": password,
+            "clientToken": client_token,
+            "requestUser": true,
+        }))),
+        "Ely.by",
+    )?;
+    if !(200..=299).contains(&status) {
+        return Err(match status {
+            403 => "Ely.by rejected the username or password.".into(),
+            429 => "Too many Ely.by sign-in attempts. Wait a minute and retry.".into(),
+            _ => "Ely.by could not complete the sign-in. Try again later.".into(),
+        });
+    }
+    let token = str_field(&v, "accessToken")
+        .filter(|t| !t.is_empty())
+        .ok_or("Ely.by did not return an access token.")?;
+    let profile = v
+        .get("selectedProfile")
+        .ok_or("Ely.by did not return a Minecraft profile.")?;
+    let uuid = str_field(profile, "id")
+        .ok_or("Ely.by did not return a profile UUID.")?
+        .replace('-', "")
+        .to_lowercase();
+    let name = str_field(profile, "name")
+        .ok_or("Ely.by did not return a profile name.")?;
+    if parse_uuid(&uuid).is_none() {
+        return Err("Ely.by returned an invalid profile UUID.".into());
+    }
+    Ok((
+        Account {
+            uuid,
+            name: name.to_string(),
+            skin: None,
+            cape: None,
+        },
+        Secrets {
+            refresh_token: format!("{ELY_TOKEN_PREFIX}{token}"),
+            sign_in_required: false,
+            minecraft_token: token.to_string(),
+            minecraft_expires_at: now().saturating_add(7 * 86_400),
+            xuid: None,
+            owns: true,
+            owns_checked_at: now(),
+        },
+    ))
+}
+
+fn parse_uuid(text: &str) -> Option<u128> {
+    let hex: String = text.chars().filter(|c| *c != '-').collect();
+    (hex.len() == 32)
+        .then(|| u128::from_str_radix(&hex, 16).ok())
+        .flatten()
+}
+
+pub fn offline_account(username: &str) -> Result<(Account, Secrets), String> {
+    let name = username.trim();
+    if name.is_empty() {
+        return Err("Enter an offline username.".into());
+    }
+    if name.chars().count() > 16
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err("Use 1 to 16 letters, numbers or underscores for the offline username.".into());
+    }
+    let uuid = format!(
+        "{:032x}",
+        horizon_platform::protocol::offline_uuid(name)
+    );
+    let account = Account {
+        uuid,
+        name: name.to_string(),
+        skin: None,
+        cape: None,
+    };
+    let secrets = Secrets {
+        refresh_token: OFFLINE_MARKER.to_string(),
+        sign_in_required: false,
+        minecraft_token: "-".to_string(),
+        minecraft_expires_at: u64::MAX,
+        xuid: None,
+        owns: true,
+        owns_checked_at: u64::MAX,
+    };
+    Ok((account, secrets))
 }
 
 /// From Microsoft tokens to a ready account: Xbox, XSTS, Minecraft, ownership, profile.
@@ -1028,6 +1168,16 @@ fn check_with(
     force: bool,
     progress: &dyn Fn(session::Phase),
 ) -> Check {
+    match secrets.provider() {
+        AccountProvider::Offline | AccountProvider::Ely => {
+            return Check::Owns(account.clone(), Secrets {
+                owns: true,
+                owns_checked_at: now(),
+                ..secrets
+            });
+        }
+        AccountProvider::Microsoft => {}
+    }
     if secrets.sign_in_required {
         return Check::NoAnswer(SIGN_IN_AGAIN.into(), secrets);
     }
@@ -3031,11 +3181,16 @@ pub fn write_session_file(
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&path).map_err(|e| e.to_string())?;
+    let user_type = match secrets.provider() {
+        AccountProvider::Microsoft => "msa",
+        AccountProvider::Ely => "ely",
+        AccountProvider::Offline => "offline",
+    };
     let body = json!({
         "name": account.name,
         "uuid": account.uuid,
         "access_token": secrets.minecraft_token,
-        "user_type": "msa",
+        "user_type": user_type,
         "xuid": secrets.xuid,
     });
     std::io::Write::write_all(&mut file, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
@@ -3154,6 +3309,65 @@ pub struct SignIn {
 impl SignIn {
     pub fn start() -> Self {
         Self::start_expected(None)
+    }
+
+    pub fn start_ely(username: String, password: String) -> Self {
+        let state = std::sync::Arc::new(Mutex::new(SignInState::Starting));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_state, thread_cancel) = (state.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let set = |s| *thread_state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+            let result = (|| {
+                if crate::backend::replaced_while_running() {
+                    return Err(MACOS_LAUNCHER_RESTART.into());
+                }
+                let (account, secrets) = sign_in_ely(&username, &password)?;
+                let store = store();
+                let _operation = session::lock(store)?;
+                let mut accounts = Accounts::load();
+                accept_sign_in(
+                    &mut accounts,
+                    store,
+                    None,
+                    account.clone(),
+                    &secrets,
+                    &|| thread_cancel.load(std::sync::atomic::Ordering::Relaxed),
+                    &|phase| set(SignInState::Working(phase)),
+                )?;
+                accounts.save()?;
+                Ok(account)
+            })();
+            set(SignInState::Done(result));
+        });
+        Self { state, cancel }
+    }
+
+    pub fn start_offline(username: String) -> Self {
+        let state = std::sync::Arc::new(Mutex::new(SignInState::Starting));
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (thread_state, thread_cancel) = (state.clone(), cancel.clone());
+        std::thread::spawn(move || {
+            let set = |s| *thread_state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+            let result = (|| {
+                let (account, secrets) = offline_account(&username)?;
+                let store = store();
+                let _operation = session::lock(store)?;
+                let mut accounts = Accounts::load();
+                accept_sign_in(
+                    &mut accounts,
+                    store,
+                    None,
+                    account.clone(),
+                    &secrets,
+                    &|| thread_cancel.load(std::sync::atomic::Ordering::Relaxed),
+                    &|phase| set(SignInState::Working(phase)),
+                )?;
+                accounts.save()?;
+                Ok(account)
+            })();
+            set(SignInState::Done(result));
+        });
+        Self { state, cancel }
     }
 
     /// Restore this exact Minecraft identity without changing who currently plays.

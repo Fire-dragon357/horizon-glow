@@ -256,6 +256,16 @@ fn mock(f: impl FnOnce(&mut Mock)) -> (Arc<Mutex<Mock>>, Endpoints) {
 }
 
 #[test]
+fn offline_accounts_have_java_name_uuids() {
+    let (account, secrets) = offline_account("Steve").unwrap();
+    assert_eq!(
+        account.uuid,
+        format!("{:032x}", horizon_platform::protocol::offline_uuid("Steve"))
+    );
+    assert_eq!(secrets.provider(), AccountProvider::Offline);
+}
+
+#[test]
 fn the_whole_chain() {
     let (m, ep) = mock(|m| m.pending = 2);
     let code = device_code(&ep, "test-client").unwrap();
