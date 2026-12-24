@@ -620,6 +620,17 @@ impl ApplicationHandler for Game<'_> {
             return;
         }
         debug_keys::warm_debug_cpu();
+        if self.settings.effective_api().with_env()
+            == horizon_client_render::graphics::GraphicsApi::OpenGl
+        {
+            if let Err(error) =
+                horizon_client_render::gl_backend::OpenGl33ContextSpec::default().validate()
+            {
+                self.error = Some(error.to_string().into());
+                event_loop.exit();
+                return;
+            }
+        }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
         let fullscreen = self.settings.fullscreen || self.options.fullscreen;
         let size = self.options.window_size.map(f64::from);

@@ -316,9 +316,15 @@ impl GraphicsApi {
     }
     /// The API a name stands for, ignoring case; `None` for anything else.
     pub fn from_name(s: &str) -> Option<Self> {
+        let normalized = s.trim();
+        if normalized.eq_ignore_ascii_case("gl33")
+            || normalized.eq_ignore_ascii_case("opengl33")
+        {
+            return Some(Self::OpenGl);
+        }
         Self::ALL
             .into_iter()
-            .find(|api| api.name().eq_ignore_ascii_case(s.trim()))
+            .find(|api| api.name().eq_ignore_ascii_case(normalized))
     }
     /// `HORIZON_GRAPHICS_API` (auto, vulkan, dx12 or opengl) if set, else `None`.
     pub fn from_env() -> Option<Self> {
@@ -1279,7 +1285,18 @@ impl Graphics {
     /// The graphics API to start the renderer with: any active watchdog step-down hold
     /// ([`Graphics::watchdog_api`]), else the player's configured [`Graphics::api`].
     pub fn effective_api(&self) -> GraphicsApi {
-        self.watchdog_api.unwrap_or(self.api)
+        if let Some(api) = self.watchdog_api {
+            api
+        } else if self.api == GraphicsApi::Auto {
+            let machine = crate::graphics::machine_auto_api();
+            if machine == GraphicsApi::OpenGl {
+                machine
+            } else {
+                self.api
+            }
+        } else {
+            self.api
+        }
     }
     pub fn parse(text: &str) -> Self {
         let mut g = Self::default();
@@ -1608,11 +1625,24 @@ impl Graphics {
 
 #[path = "graphics_preset.rs"]
 mod preset;
-pub use preset::{HardwareTier, apply_first_launch_tier, apply_preset, detect_hardware_tier};
+pub use preset::{
+    HardwareTier, apply_first_launch_tier, apply_preset, detect_hardware_tier, machine_auto_api,
+    should_use_opengl33,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opengl33_environment_names_select_opengl() {
+        assert_eq!(GraphicsApi::from_name("gl33"), Some(GraphicsApi::OpenGl));
+        assert_eq!(
+            GraphicsApi::from_name("OpenGL33"),
+            Some(GraphicsApi::OpenGl)
+        );
+        assert_eq!(GraphicsApi::from_name("opengl"), Some(GraphicsApi::OpenGl));
+    }
 
     /// UI Brightness is saved in nits, 0 for Auto. An older file's share of Paper White reads
     /// as Auto at 100% or with Paper White on Auto, else as that share of it to the nearest step.

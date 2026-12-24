@@ -3421,6 +3421,15 @@ impl Renderer {
         display: output::DisplayReading,
     ) -> Result<Self> {
         shader_loop_proofs();
+        let effective_api = api.with_env();
+        if effective_api == GraphicsApi::OpenGl {
+            crate::gl_backend::OpenGl33ContextSpec::default()
+                .glutin_attributes()
+                .map_err(|error| error.to_string())?;
+            log::info!(
+                "Horizon renderer: OpenGL 3.3 Core selected; low-cost graphics preset enabled"
+            );
+        }
         let mut target = window.into();
         let Opened {
             instance,

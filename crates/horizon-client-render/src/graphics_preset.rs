@@ -237,6 +237,34 @@ pub fn apply_first_launch_tier(tier: HardwareTier, s: &mut Settings) {
     }
 }
 
+/// Whether this process should prefer the 3.3 Core OpenGL path.
+///
+/// This machine-side check runs before a wgpu adapter exists, so it can steer
+/// first launch and window startup without changing an explicit API choice.
+/// HORIZON_GRAPHICS_API remains authoritative and is applied by
+/// `GraphicsApi::with_env`.
+pub fn should_use_opengl33(cpu_name: Option<&str>, ram_bytes: Option<u64>) -> bool {
+    if ram_bytes.is_some_and(|bytes| bytes <= 4 << 30) {
+        return true;
+    }
+    cpu_name.is_some_and(is_legacy_intel_hd)
+}
+
+/// Machine preference used only when the graphics API is still on Auto.
+pub fn machine_auto_api() -> super::GraphicsApi {
+    if std::env::var("HORIZON_GRAPHICS_API")
+        .ok()
+        .is_some_and(|value| super::GraphicsApi::from_name(&value).is_some())
+    {
+        return super::GraphicsApi::Auto;
+    }
+    if should_use_opengl33(horizon_system::cpu().as_deref(), horizon_system::ram_bytes()) {
+        super::GraphicsApi::OpenGl
+    } else {
+        super::GraphicsApi::Auto
+    }
+}
+
 #[cfg(test)]
 mod tier_tests {
     use super::*;
@@ -318,5 +346,18 @@ mod tier_tests {
         let mut s_high = Settings::default();
         apply_first_launch_tier(high, &mut s_high);
         assert_eq!(s_high.render_distance, 12);
+    }
+
+    #[test]
+    fn celeron_and_low_ram_prefer_opengl33() {
+        assert!(should_use_opengl33(
+            Some("Intel(R) Celeron(R) CPU N2830"),
+            Some(2 << 30),
+        ));
+        assert!(should_use_opengl33(Some("Other CPU"), Some(4 << 30)));
+        assert!(!should_use_opengl33(
+            Some("AMD Ryzen 9 7950X"),
+            Some(32 << 30),
+        ));
     }
 }

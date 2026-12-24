@@ -177,6 +177,17 @@ impl Loading {
         if self.window.is_some() {
             return;
         }
+        if self.settings.effective_api().with_env()
+            == horizon_client_render::graphics::GraphicsApi::OpenGl
+        {
+            if let Err(error) =
+                horizon_client_render::gl_backend::OpenGl33ContextSpec::default().validate()
+            {
+                self.error = Some(error.to_string().into());
+                event_loop.exit();
+                return;
+            }
+        }
         // The Window constructor: created fullscreen when options.txt or --fullscreen says so.
         let fullscreen =
             self.settings.fullscreen || self.options.as_ref().is_some_and(|o| o.fullscreen);
