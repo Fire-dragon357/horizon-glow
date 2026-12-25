@@ -81,8 +81,7 @@ impl Frustum {
     pub fn from_planes(planes: [[f32; 4]; 6]) -> Self {
         let mut frustum = Self { planes };
         for plane in &mut frustum.planes {
-            let length = (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2])
-                .sqrt();
+            let length = (plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]).sqrt();
             if length > f32::EPSILON {
                 plane[0] /= length;
                 plane[1] /= length;
@@ -101,10 +100,7 @@ impl Frustum {
                 if plane[1] >= 0.0 { high[1] } else { low[1] },
                 if plane[2] >= 0.0 { high[2] } else { low[2] },
             ];
-            if plane[0] * positive[0]
-                + plane[1] * positive[1]
-                + plane[2] * positive[2]
-                + plane[3]
+            if plane[0] * positive[0] + plane[1] * positive[1] + plane[2] * positive[2] + plane[3]
                 < 0.0
             {
                 return false;
@@ -116,7 +112,10 @@ impl Frustum {
     pub fn chunk_visible(&self, chunk_x: i32, chunk_z: i32, min_y: i32) -> bool {
         let x = chunk_x as f32 * 16.0;
         let z = chunk_z as f32 * 16.0;
-        self.contains_box([x, min_y as f32, z], [x + 16.0, min_y as f32 + 384.0, z + 16.0])
+        self.contains_box(
+            [x, min_y as f32, z],
+            [x + 16.0, min_y as f32 + 384.0, z + 16.0],
+        )
     }
 }
 
@@ -144,112 +143,109 @@ impl TerrainVertex330 {
     }
 }
 
-        /// Integer-packed 12-byte OpenGL terrain vertex.
-        ///
-        /// Position coordinates are stored in 1/16-block fixed point (12 bits per axis).
-        /// UV coordinates remain in 16-bit fixed point and are decoded by the GLSL 330
-        /// vertex shader.  This keeps the u32 attributes legal on GLSL 330 Core.
-        #[repr(C)]
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
-        pub struct PackedTerrainVertex330 {
-            pub position: [u32; 3],
-            pub uv: [u32; 2],
-            pub packed: u32,
-        }
+/// Integer-packed 12-byte OpenGL terrain vertex.
+///
+/// Position coordinates are stored in 1/16-block fixed point (12 bits per axis).
+/// UV coordinates remain in 16-bit fixed point and are decoded by the GLSL 330
+/// vertex shader.  This keeps the u32 attributes legal on GLSL 330 Core.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PackedTerrainVertex330 {
+    pub position: [u32; 3],
+    pub uv: [u32; 2],
+    pub packed: u32,
+}
 
-        impl PackedTerrainVertex330 {
-            #[inline]
-            pub fn pack_position([x, y, z]: [f32; 3]) -> [u32; 3] {
-                [x, y, z].map(|v| ((v * 16.0).round() as i32 & 0x0fff) as u32)
+impl PackedTerrainVertex330 {
+    #[inline]
+    pub fn pack_position([x, y, z]: [f32; 3]) -> [u32; 3] {
+        [x, y, z].map(|v| ((v * 16.0).round() as i32 & 0x0fff) as u32)
+    }
+
+    #[inline]
+    pub fn from_native(vertex: &crate::mesher::TerrainVertex) -> Self {
+        Self {
+            position: Self::pack_position(vertex.pos),
+            uv: [u32::from(vertex.uv[0]), u32::from(vertex.uv[1])],
+            packed: vertex.color,
+        }
+    }
+}
+
+pub fn pack_terrain_vertices(
+    vertices: &[crate::mesher::TerrainVertex],
+) -> Vec<PackedTerrainVertex330> {
+    vertices
+        .iter()
+        .map(PackedTerrainVertex330::from_native)
+        .collect()
+}
+
+/// One maximal rectangle found in a binary occupancy mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinaryGreedyRect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Finds maximal rectangles in a row-major binary mask using 64-bit bit operations.
+///
+/// Each row is a 64-column mask.  This is the CPU-side primitive used to turn
+/// coplanar voxel faces into a small set of quads for low-end hardware.
+pub fn binary_greedy_rectangles(mask: &[u64]) -> Vec<BinaryGreedyRect> {
+    let mut active: Vec<BinaryGreedyRect> = Vec::new();
+    let mut out = Vec::new();
+    for (row, &bits) in mask.iter().enumerate() {
+        let mut runs = Vec::<(usize, usize)>::new();
+        let mut col = 0usize;
+        while col < 64 {
+            if ((bits >> col) & 1) == 0 {
+                col += 1;
+                continue;
             }
+            let start = col;
+            while col < 64 && ((bits >> col) & 1) != 0 {
+                col += 1;
+            }
+            runs.push((start, col - start));
+        }
 
-            #[inline]
-            pub fn from_native(vertex: &crate::mesher::TerrainVertex) -> Self {
-                Self {
-                    position: Self::pack_position(vertex.pos),
-                    uv: [
-                        u32::from(vertex.uv[0]),
-                        u32::from(vertex.uv[1]),
-                    ],
-                    packed: vertex.color,
-                }
+        let mut next = Vec::<BinaryGreedyRect>::new();
+        for &(x, width) in &runs {
+            if let Some(rect) = active.iter().find(|r| r.x == x && r.width == width) {
+                next.push(BinaryGreedyRect {
+                    x,
+                    y: rect.y,
+                    width,
+                    height: rect.height + 1,
+                });
+            } else {
+                next.push(BinaryGreedyRect {
+                    x,
+                    y: row,
+                    width,
+                    height: 1,
+                });
             }
         }
-
-        pub fn pack_terrain_vertices(vertices: &[crate::mesher::TerrainVertex]) -> Vec<PackedTerrainVertex330> {
-            vertices
-                .iter()
-                .map(PackedTerrainVertex330::from_native)
-                .collect()
-        }
-
-        /// One maximal rectangle found in a binary occupancy mask.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct BinaryGreedyRect {
-            pub x: usize,
-            pub y: usize,
-            pub width: usize,
-            pub height: usize,
-        }
-
-        /// Finds maximal rectangles in a row-major binary mask using 64-bit bit operations.
-        ///
-        /// Each row is a 64-column mask.  This is the CPU-side primitive used to turn
-        /// coplanar voxel faces into a small set of quads for low-end hardware.
-        pub fn binary_greedy_rectangles(mask: &[u64]) -> Vec<BinaryGreedyRect> {
-            let mut active: Vec<BinaryGreedyRect> = Vec::new();
-            let mut out = Vec::new();
-            for (row, &bits) in mask.iter().enumerate() {
-                let mut runs = Vec::<(usize, usize)>::new();
-                let mut col = 0usize;
-                while col < 64 {
-                    if ((bits >> col) & 1) == 0 {
-                        col += 1;
-                        continue;
-                    }
-                    let start = col;
-                    while col < 64 && ((bits >> col) & 1) != 0 {
-                        col += 1;
-                    }
-                    runs.push((start, col - start));
-                }
-
-                let mut next = Vec::<BinaryGreedyRect>::new();
-                for &(x, width) in &runs {
-                    if let Some(rect) = active.iter().find(|r| r.x == x && r.width == width) {
-                        next.push(BinaryGreedyRect {
-                            x,
-                            y: rect.y,
-                            width,
-                            height: rect.height + 1,
-                        });
-                    } else {
-                        next.push(BinaryGreedyRect {
-                            x,
-                            y: row,
-                            width,
-                            height: 1,
-                        });
-                    }
-                }
-                for rect in active {
-                    if !next.iter().any(|r| r.x == rect.x && r.width == rect.width) {
-                        out.push(rect);
-                    }
-                }
-                active = next;
+        for rect in active {
+            if !next.iter().any(|r| r.x == rect.x && r.width == rect.width) {
+                out.push(rect);
             }
-            out.extend(active);
-            out
         }
+        active = next;
+    }
+    out.extend(active);
+    out
 }
 
 /// Gathers only the compact, visible section vertices needed by the GL 3.3 path.
-pub fn compact_terrain_vertices(vertices: &[crate::mesher::TerrainVertex]) -> Vec<TerrainVertex330> {
-    vertices
-        .iter()
-        .map(TerrainVertex330::from_native)
-        .collect()
+pub fn compact_terrain_vertices(
+    vertices: &[crate::mesher::TerrainVertex],
+) -> Vec<TerrainVertex330> {
+    vertices.iter().map(TerrainVertex330::from_native).collect()
 }
 
 /// Identifies the graphics backend selected for a window.
@@ -325,7 +321,11 @@ impl ChunkGpuPool {
     }
 
     pub fn release(&mut self, chunk_key: u64) {
-        if let Some(slot) = self.slots.iter_mut().find(|slot| slot.chunk_key == chunk_key) {
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.chunk_key == chunk_key)
+        {
             slot.chunk_key = u64::MAX;
         }
     }
@@ -422,16 +422,13 @@ impl OpenGl33ContextSpec {
     pub fn glutin_attributes(
         self,
     ) -> Result<glutin::context::ContextAttributesBuilder, &'static str> {
-        use glutin::context::{
-            ContextApi, ContextAttributesBuilder, ContextProfile, Version,
-        };
+        use glutin::context::{ContextApi, ContextAttributesBuilder, GlProfile, Version};
         self.validate()?;
         Ok(ContextAttributesBuilder::new()
             .with_context_api(ContextApi::OpenGl(Some(Version::new(
-                self.major,
-                self.minor,
+                self.major, self.minor,
             ))))
-            .with_profile(ContextProfile::Core))
+            .with_profile(GlProfile::Core))
     }
 }
 
@@ -489,9 +486,9 @@ impl OpenGl33Backend {
             let ebo = self.gl.create_buffer().map_err(|e| e.to_string())?;
             let slot = ChunkGpuSlot {
                 chunk_key,
-                vao: vao.0,
-                vbo: vbo.0,
-                ebo: ebo.0,
+                vao: vao.0.get(),
+                vbo: vbo.0.get(),
+                ebo: ebo.0.get(),
                 vertex_capacity,
                 index_capacity,
             };
@@ -513,17 +510,32 @@ impl OpenGl33Backend {
             .slots
             .get_mut(slot_index)
             .ok_or("invalid chunk pool slot")?;
-        let vao = glow::NativeVertexArray(slot.vao);
-        let vbo = glow::NativeBuffer(slot.vbo);
-        let ebo = glow::NativeBuffer(slot.ebo);
-        let vertex_bytes = vertices.len().saturating_mul(std::mem::size_of::<PackedTerrainVertex330>());
+        let vao = std::num::NonZero::new(slot.vao)
+            .map(glow::NativeVertexArray)
+            .ok_or("invalid chunk VAO handle")?;
+        let vbo = std::num::NonZero::new(slot.vbo)
+            .map(glow::NativeBuffer)
+            .ok_or("invalid chunk VBO handle")?;
+        let ebo = std::num::NonZero::new(slot.ebo)
+            .map(glow::NativeBuffer)
+            .ok_or("invalid chunk EBO handle")?;
+        let vertex_bytes = vertices
+            .len()
+            .saturating_mul(std::mem::size_of::<PackedTerrainVertex330>());
         let index_bytes = indices.len().saturating_mul(std::mem::size_of::<u32>());
         unsafe {
             self.gl.bind_vertex_array(Some(vao));
             self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-            if vertex_bytes <= slot.vertex_capacity.saturating_mul(std::mem::size_of::<PackedTerrainVertex330>())
+            if vertex_bytes
+                <= slot
+                    .vertex_capacity
+                    .saturating_mul(std::mem::size_of::<PackedTerrainVertex330>())
             {
-                self.gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytemuck::cast_slice(vertices));
+                self.gl.buffer_sub_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    0,
+                    bytemuck::cast_slice(vertices),
+                );
             } else {
                 self.gl.buffer_data_u8_slice(
                     glow::ARRAY_BUFFER,
@@ -538,16 +550,26 @@ impl OpenGl33Backend {
             let packed_offset = std::mem::offset_of!(PackedTerrainVertex330, packed) as i32;
             let stride = std::mem::size_of::<PackedTerrainVertex330>() as i32;
             self.gl.enable_vertex_attrib_array(0);
-            self.gl.vertex_attrib_i_pointer(0, 3, glow::UNSIGNED_INT, stride, position_offset);
+            self.gl
+                .vertex_attrib_pointer_i32(0, 3, glow::UNSIGNED_INT, stride, position_offset);
             self.gl.enable_vertex_attrib_array(1);
-            self.gl.vertex_attrib_i_pointer(1, 2, glow::UNSIGNED_INT, stride, uv_offset);
+            self.gl
+                .vertex_attrib_pointer_i32(1, 2, glow::UNSIGNED_INT, stride, uv_offset);
             self.gl.enable_vertex_attrib_array(2);
-            self.gl.vertex_attrib_i_pointer(2, 1, glow::UNSIGNED_INT, stride, packed_offset);
+            self.gl
+                .vertex_attrib_pointer_i32(2, 1, glow::UNSIGNED_INT, stride, packed_offset);
 
             self.gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
-            if index_bytes <= slot.index_capacity.saturating_mul(std::mem::size_of::<u32>())
+            if index_bytes
+                <= slot
+                    .index_capacity
+                    .saturating_mul(std::mem::size_of::<u32>())
             {
-                self.gl.buffer_sub_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, 0, bytemuck::cast_slice(indices));
+                self.gl.buffer_sub_data_u8_slice(
+                    glow::ELEMENT_ARRAY_BUFFER,
+                    0,
+                    bytemuck::cast_slice(indices),
+                );
             } else {
                 self.gl.buffer_data_u8_slice(
                     glow::ELEMENT_ARRAY_BUFFER,
@@ -565,19 +587,18 @@ impl OpenGl33Backend {
     pub fn draw_chunk_batch(&mut self, origin_location: glow::UniformLocation) {
         unsafe {
             for entry in &self.chunk_batch.entries {
-                self.gl.bind_vertex_array(Some(glow::NativeVertexArray(entry.vao)));
+                if let Some(vao) = std::num::NonZero::new(entry.vao) {
+                    self.gl
+                        .bind_vertex_array(Some(glow::NativeVertexArray(vao)));
+                }
                 self.gl.uniform_3_f32(
-                    origin_location,
+                    Some(&origin_location),
                     entry.section_origin[0] as f32,
                     entry.section_origin[1] as f32,
                     entry.section_origin[2] as f32,
                 );
-                self.gl.draw_elements(
-                    glow::TRIANGLES,
-                    entry.index_count,
-                    glow::UNSIGNED_INT,
-                    0,
-                );
+                self.gl
+                    .draw_elements(glow::TRIANGLES, entry.index_count, glow::UNSIGNED_INT, 0);
             }
             self.gl.bind_vertex_array(None);
         }
@@ -626,7 +647,8 @@ impl OpenGl33Backend {
                 self.clear_color[2],
                 self.clear_color[3],
             );
-            self.gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+            self.gl
+                .clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
         }
     }
 
@@ -636,7 +658,11 @@ impl OpenGl33Backend {
         (error != glow::NO_ERROR).then_some(error)
     }
 
-    pub fn compile_program(&self, vertex_source: &str, fragment_source: &str) -> Result<glow::Program, String> {
+    pub fn compile_program(
+        &self,
+        vertex_source: &str,
+        fragment_source: &str,
+    ) -> Result<glow::Program, String> {
         unsafe {
             let vertex = self.compile_shader(glow::VERTEX_SHADER, vertex_source)?;
             let fragment = match self.compile_shader(glow::FRAGMENT_SHADER, fragment_source) {
@@ -723,20 +749,24 @@ mod tests {
     #[test]
     fn context_requires_core_330() {
         assert!(OpenGl33ContextSpec::default().validate().is_ok());
-        assert!(OpenGl33ContextSpec {
-            major: 4,
-            minor: 1,
-            core_profile: true,
-        }
-        .validate()
-        .is_err());
-        assert!(OpenGl33ContextSpec {
-            major: 3,
-            minor: 3,
-            core_profile: false,
-        }
-        .validate()
-        .is_err());
+        assert!(
+            OpenGl33ContextSpec {
+                major: 4,
+                minor: 1,
+                core_profile: true,
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            OpenGl33ContextSpec {
+                major: 3,
+                minor: 3,
+                core_profile: false,
+            }
+            .validate()
+            .is_err()
+        );
     }
 
     #[test]

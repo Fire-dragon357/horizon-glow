@@ -620,7 +620,7 @@ impl ApplicationHandler for Game<'_> {
             return;
         }
         debug_keys::warm_debug_cpu();
-        if self.settings.effective_api().with_env()
+        if self.settings.horizon.effective_api().with_env()
             == horizon_client_render::graphics::GraphicsApi::OpenGl
         {
             if let Err(error) =

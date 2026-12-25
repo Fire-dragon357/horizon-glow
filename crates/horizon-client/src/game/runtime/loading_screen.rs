@@ -177,7 +177,7 @@ impl Loading {
         if self.window.is_some() {
             return;
         }
-        if self.settings.effective_api().with_env()
+        if self.settings.horizon.effective_api().with_env()
             == horizon_client_render::graphics::GraphicsApi::OpenGl
         {
             if let Err(error) =
