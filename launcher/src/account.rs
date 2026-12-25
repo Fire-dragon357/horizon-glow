@@ -16,7 +16,7 @@ pub mod session;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -54,6 +54,25 @@ pub fn client_id() -> Option<String> {
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty())
 }
+
+pub fn ely_client_id() -> Option<String> {
+    std::env::var("HORIZON_ELY_CLIENT_ID")
+        .ok()
+        .or_else(|| option_env!("HORIZON_ELY_CLIENT_ID").map(str::to_owned))
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+}
+
+pub fn ely_client_secret() -> Option<String> {
+    std::env::var("HORIZON_ELY_CLIENT_SECRET")
+        .ok()
+        .or_else(|| option_env!("HORIZON_ELY_CLIENT_SECRET").map(str::to_owned))
+        .map(|secret| secret.trim().to_owned())
+        .filter(|secret| !secret.is_empty())
+}
+
+pub const ELY_NOT_CONFIGURED: &str =
+    "This build has no Ely.by OAuth configuration (HORIZON_ELY_CLIENT_ID and HORIZON_ELY_CLIENT_SECRET).";
 
 /// Where the requests go: the real services, or a mock in tests.
 #[derive(Clone, Debug)]
@@ -927,66 +946,222 @@ pub fn provider_for(store: &dyn SecretStore, uuid: &str) -> AccountProvider {
         .unwrap_or(AccountProvider::Microsoft)
 }
 
-/// Ely credentials are kept only for the Ely access token; the password is never stored.
-pub fn sign_in_ely(username: &str, password: &str) -> Result<(Account, Secrets), String> {
-    let username = username.trim();
-    if username.is_empty() {
-        return Err("Enter your Ely.by username or email.".into());
+fn oauth_encode(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(byte))
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
     }
-    if password.is_empty() {
-        return Err("Enter your Ely.by password.".into());
+    out
+}
+
+fn oauth_open(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Could not open the Ely.by sign-in page.".into())
     }
-    let mut client = [0u8; 16];
-    getrandom::fill(&mut client).map_err(|e| e.to_string())?;
-    let client_token = format!(
-        "horizon-{}",
-        client
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Could not open the Ely.by sign-in page.".into())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|_| "Could not open the Ely.by sign-in page.".into())
+    }
+}
+
+fn oauth_query(query: &str) -> HashMap<String, String> {
+    query
+        .split('&')
+        .filter_map(|part| {
+            let (key, value) = part.split_once('=')?;
+            let decode = |text: &str| {
+                let mut out = Vec::new();
+                let bytes = text.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i] == b'%' && i + 2 < bytes.len() {
+                        if let Ok(byte) =
+                            u8::from_str_radix(&String::from_utf8_lossy(&bytes[i + 1..i + 3]), 16)
+                        {
+                            out.push(byte);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    if bytes[i] == b'+' {
+                        out.push(b' ');
+                    } else {
+                        out.push(bytes[i]);
+                    }
+                    i += 1;
+                }
+                String::from_utf8(out).unwrap_or_default()
+            };
+            Some((decode(key), decode(value)))
+        })
+        .collect()
+}
+
+fn ely_callback(
+    listener: &TcpListener,
+    state: &str,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, String> {
+    let deadline = Instant::now() + Duration::from_secs(300);
+    listener
+        .set_nonblocking(true)
+        .map_err(|_| "Could not wait for Ely.by sign-in.".to_string())?;
+    loop {
+        if cancelled() {
+            return Err("Ely.by sign-in was cancelled.".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("Ely.by sign-in timed out.".into());
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                use std::io::{Read, Write};
+                let mut request = [0u8; 8192];
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let read = stream.read(&mut request).unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]);
+                let target = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+                let params = oauth_query(query);
+                if params.get("state").map(String::as_str) != Some(state) {
+                    let body = "Invalid Ely.by sign-in state.";
+                    let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    return Err("Ely.by returned an invalid sign-in state.".into());
+                }
+                if let Some(error) = params.get("error") {
+                    let body = "Ely.by sign-in was not completed.";
+                    let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    return Err(format!(
+                        "Ely.by sign-in failed: {}",
+                        params
+                            .get("error_description")
+                            .map(String::as_str)
+                            .unwrap_or(error)
+                    ));
+                }
+                let code = params
+                    .get("code")
+                    .ok_or_else(|| "Ely.by did not return an authorization code.".to_string())?;
+                let body = "<html><body><h1>Sign-in complete</h1><p>You can close this window and return to Horizon.</p></body></html>";
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                return Ok(code.clone());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => return Err("Could not receive Ely.by sign-in callback.".into()),
+        }
+    }
+}
+
+/// Ely OAuth2 authorization code flow. Credentials are never stored; Ely's access and refresh
+/// tokens stay in the OS keychain behind the existing secret store.
+pub fn sign_in_ely(cancelled: &dyn Fn() -> bool) -> Result<(Account, Secrets), String> {
+    let client_id = ely_client_id().ok_or(ELY_NOT_CONFIGURED)?;
+    let client_secret = ely_client_secret().ok_or(ELY_NOT_CONFIGURED)?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|_| "Could not start the Ely.by local callback server.".to_string())?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| "Could not read the Ely.by callback address.".to_string())?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let mut state_bytes = [0u8; 16];
+    getrandom::fill(&mut state_bytes).map_err(|e| e.to_string())?;
+    let state: String = state_bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let authorization = format!(
+        "https://account.ely.by/oauth2/v1/{}?response_type=code&redirect_uri={}&scope=account_info%20minecraft_server_session%20offline_access&state={}&prompt=select_account",
+        oauth_encode(&client_id),
+        oauth_encode(&redirect_uri),
+        oauth_encode(&state),
     );
-    let (status, v) = send(
-        request_to("POST", "https://authserver.ely.by/api/authenticate"),
-        Some(Body::Json(json!({
-            "username": username,
-            "password": password,
-            "clientToken": client_token,
-            "requestUser": true,
-        }))),
+    oauth_open(&authorization)?;
+
+    let code = ely_callback(&listener, &state, cancelled)?;
+    let (status, token) = send(
+        request_to("POST", "https://account.ely.by/api/oauth2/v1/token"),
+        Some(Body::Form(vec![
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+        ])),
         "Ely.by",
     )?;
     if !(200..=299).contains(&status) {
-        return Err(match status {
-            403 => "Ely.by rejected the username or password.".into(),
-            429 => "Too many Ely.by sign-in attempts. Wait a minute and retry.".into(),
-            _ => "Ely.by could not complete the sign-in. Try again later.".into(),
-        });
+        return Err("Ely.by rejected the authorization code. Sign in again.".into());
     }
-    let token = str_field(&v, "accessToken")
-        .filter(|t| !t.is_empty())
+    if token["token_type"].as_str() != Some("Bearer") {
+        return Err("Ely.by did not return a Bearer access token.".into());
+    }
+    let access_token = str_field(&token, "access_token")
+        .filter(|value| !value.is_empty())
         .ok_or("Ely.by did not return an access token.")?;
-    let profile = v
-        .get("selectedProfile")
-        .ok_or("Ely.by did not return a Minecraft profile.")?;
-    let uuid = str_field(profile, "id")
+    let refresh_token = str_field(&token, "refresh_token");
+
+    let (status, info) = send(
+        bearer(
+            request_to("GET", "https://account.ely.by/api/account/v1/info"),
+            &access_token,
+        ),
+        None,
+        "Ely.by",
+    )?;
+    if !(200..=299).contains(&status) {
+        return Err("Ely.by could not load the signed-in account profile.".into());
+    }
+    let uuid = str_field(&info, "uuid")
         .ok_or("Ely.by did not return a profile UUID.")?
         .replace('-', "")
         .to_lowercase();
-    let name = str_field(profile, "name").ok_or("Ely.by did not return a profile name.")?;
+    let name = str_field(&info, "username").ok_or("Ely.by did not return a profile username.")?;
     if parse_uuid(&uuid).is_none() {
         return Err("Ely.by returned an invalid profile UUID.".into());
     }
     Ok((
         Account {
             uuid,
-            name: name.to_string(),
+            name,
             skin: None,
             cape: None,
         },
         Secrets {
-            refresh_token: format!("{ELY_TOKEN_PREFIX}{token}"),
+            refresh_token: format!(
+                "{ELY_TOKEN_PREFIX}{}",
+                refresh_token.as_deref().unwrap_or(access_token.as_str())
+            ),
             sign_in_required: false,
-            minecraft_token: token.to_string(),
+            minecraft_token: access_token,
             minecraft_expires_at: now().saturating_add(7 * 86_400),
             xuid: None,
             owns: true,
@@ -3308,7 +3483,7 @@ impl SignIn {
         Self::start_expected(None)
     }
 
-    pub fn start_ely(username: String, password: String) -> Self {
+    pub fn start_ely() -> Self {
         let state = std::sync::Arc::new(Mutex::new(SignInState::Starting));
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (thread_state, thread_cancel) = (state.clone(), cancel.clone());
@@ -3318,7 +3493,8 @@ impl SignIn {
                 if crate::backend::replaced_while_running() {
                     return Err(MACOS_LAUNCHER_RESTART.into());
                 }
-                let (account, secrets) = sign_in_ely(&username, &password)?;
+                let (account, secrets) =
+                    sign_in_ely(&|| thread_cancel.load(std::sync::atomic::Ordering::Relaxed))?;
                 let store = store();
                 let _operation = session::lock(store)?;
                 let mut accounts = Accounts::load();

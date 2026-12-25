@@ -213,88 +213,6 @@ impl Launcher {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(tr("Sign in with Ely.by")),
                     )
-                    .child({
-                        let field = div()
-                            .id("ely-username")
-                            .h(px(40.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(radius::ROW))
-                            .bg(white(0.07))
-                            .cursor_text()
-                            .child(line_edit::content(
-                                &self.ely_username,
-                                &t,
-                                self.ely_username_focused,
-                                false,
-                                false,
-                                "Ely.by username or email",
-                            ))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                    this.ely_username_focus.focus(window, cx);
-                                    this.ely_username_focused = true;
-                                    cx.notify();
-                                }),
-                            )
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                match line_edit::handle(&mut this.ely_username, ev, cx) {
-                                    line_edit::Key::Escape => window.blur(cx),
-                                    line_edit::Key::Pass => return,
-                                    _ => {}
-                                }
-                                cx.notify();
-                            }));
-                        crate::a11y::text_input(
-                            "ely-username",
-                            line_edit::mouse(field, cx, |this| &mut this.ely_username),
-                            tr("Ely.by username or email"),
-                            self.ely_username.text().to_string(),
-                        )
-                    })
-                    .child({
-                        let field = div()
-                            .id("ely-password")
-                            .h(px(40.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(radius::ROW))
-                            .bg(white(0.07))
-                            .cursor_text()
-                            .child(line_edit::content(
-                                &self.ely_password,
-                                &t,
-                                self.ely_password_focused,
-                                false,
-                                true,
-                                "Ely.by password",
-                            ))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                    this.ely_password_focus.focus(window, cx);
-                                    this.ely_password_focused = true;
-                                    cx.notify();
-                                }),
-                            )
-                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                                match line_edit::handle(&mut this.ely_password, ev, cx) {
-                                    line_edit::Key::Escape => window.blur(cx),
-                                    line_edit::Key::Pass => return,
-                                    _ => {}
-                                }
-                                cx.notify();
-                            }));
-                        crate::a11y::text_input(
-                            "ely-password",
-                            line_edit::mouse(field, cx, |this| &mut this.ely_password),
-                            tr("Ely.by password"),
-                            self.ely_password.text().to_string(),
-                        )
-                    })
                     .child(
                         keyboard(
                             div()
@@ -313,9 +231,7 @@ impl Launcher {
                         )
                         .on_click(cx.listener(
                             |this, _: &ClickEvent, _, cx| {
-                                let username = this.ely_username.text().to_string();
-                                let password = this.ely_password.take();
-                                this.start_ely_sign_in(username, password);
+                                this.start_ely_sign_in();
                                 cx.notify();
                             },
                         )),
@@ -330,6 +246,9 @@ impl Launcher {
                     .child({
                         let field = div()
                             .id("offline-username")
+                            .track_focus(&self.offline_username_focus)
+                            .tab_index(0)
+                            .tab_stop(true)
                             .h(px(40.))
                             .px(px(10.))
                             .flex()
@@ -354,8 +273,12 @@ impl Launcher {
                                 }),
                             )
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                this.offline_username_focused = true;
                                 match line_edit::handle(&mut this.offline_username, ev, cx) {
-                                    line_edit::Key::Escape => window.blur(cx),
+                                    line_edit::Key::Escape => {
+                                        this.offline_username_focused = false;
+                                        window.blur(cx);
+                                    }
                                     line_edit::Key::Pass => return,
                                     _ => {}
                                 }

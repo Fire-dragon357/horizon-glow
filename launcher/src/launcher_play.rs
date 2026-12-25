@@ -1167,9 +1167,9 @@ impl Launcher {
         self.sign_in_state = Some(SignInState::Starting);
     }
 
-    pub(crate) fn start_ely_sign_in(&mut self, username: String, password: String) {
+    pub(crate) fn start_ely_sign_in(&mut self) {
         self.cancel_sign_in();
-        self.sign_in = Some(SignIn::start_ely(username, password));
+        self.sign_in = Some(SignIn::start_ely());
         self.sign_in_target = None;
         self.sign_in_state = Some(SignInState::Starting);
     }

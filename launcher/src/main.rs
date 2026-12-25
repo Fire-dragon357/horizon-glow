@@ -592,12 +592,6 @@ struct Launcher {
     friend_focused: bool,
     friend_focus: FocusHandle,
     /// Account sign-in fields kept beside the other local text controls.
-    ely_username: line_edit::LineEdit,
-    ely_username_focus: FocusHandle,
-    ely_username_focused: bool,
-    ely_password: line_edit::LineEdit,
-    ely_password_focus: FocusHandle,
-    ely_password_focused: bool,
     offline_username: line_edit::LineEdit,
     offline_username_focus: FocusHandle,
     offline_username_focused: bool,
