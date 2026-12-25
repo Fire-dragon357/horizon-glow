@@ -46,11 +46,7 @@ impl Launcher {
                     account::AccountProvider::Ely => tr("Ely.by account · online servers too"),
                     account::AccountProvider::Offline => tr("Offline account"),
                 };
-                (
-                    Some(a.uuid.clone()),
-                    a.name.clone(),
-                    (Tone::Live, label),
-                )
+                (Some(a.uuid.clone()), a.name.clone(), (Tone::Live, label))
             }
             None => (
                 None,
@@ -235,11 +231,14 @@ impl Launcher {
                                 false,
                                 "Ely.by username or email",
                             ))
-                            .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                this.ely_username_focus.focus(window);
-                                this.ely_username_focused = true;
-                                cx.notify();
-                            }))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    this.ely_username_focus.focus(window, cx);
+                                    this.ely_username_focused = true;
+                                    cx.notify();
+                                }),
+                            )
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 match line_edit::handle(&mut this.ely_username, ev, cx) {
                                     line_edit::Key::Escape => window.blur(cx),
@@ -273,11 +272,14 @@ impl Launcher {
                                 true,
                                 "Ely.by password",
                             ))
-                            .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                this.ely_password_focus.focus(window);
-                                this.ely_password_focused = true;
-                                cx.notify();
-                            }))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    this.ely_password_focus.focus(window, cx);
+                                    this.ely_password_focused = true;
+                                    cx.notify();
+                                }),
+                            )
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 match line_edit::handle(&mut this.ely_password, ev, cx) {
                                     line_edit::Key::Escape => window.blur(cx),
@@ -309,13 +311,14 @@ impl Launcher {
                                 .child(tr("Sign in with Ely.by")),
                             &t,
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.start_ely_sign_in(
-                                this.ely_username.text().to_string(),
-                                this.ely_password.take(),
-                            );
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                let username = this.ely_username.text().to_string();
+                                let password = this.ely_password.take();
+                                this.start_ely_sign_in(username, password);
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         div()
@@ -342,11 +345,14 @@ impl Launcher {
                                 false,
                                 "Offline username",
                             ))
-                            .on_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                                this.offline_username_focus.focus(window);
-                                this.offline_username_focused = true;
-                                cx.notify();
-                            }))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    this.offline_username_focus.focus(window, cx);
+                                    this.offline_username_focused = true;
+                                    cx.notify();
+                                }),
+                            )
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 match line_edit::handle(&mut this.offline_username, ev, cx) {
                                     line_edit::Key::Escape => window.blur(cx),
@@ -378,10 +384,14 @@ impl Launcher {
                                 .child(tr("Play offline")),
                             &t,
                         )
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.start_offline_sign_in(this.offline_username.text().to_string());
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            |this, _: &ClickEvent, _, cx| {
+                                this.start_offline_sign_in(
+                                    this.offline_username.text().to_string(),
+                                );
+                                cx.notify();
+                            },
+                        )),
                     ),
             )
     }

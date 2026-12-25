@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -17,12 +19,22 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            launcher
 
-      - name: Check & Build Client + Launcher
-        run: cargo build --release --workspace
+      - name: Build game binaries
+        run: cargo build --release -p horizon-official -p horizon-client -p horizon-prepare
+
+      - name: Build Horizon Launcher
+        run: cargo build --release --manifest-path launcher/Cargo.toml
 
       - name: Upload Windows EXE
         uses: actions/upload-artifact@v4
         with:
           name: horizon-glow-windows
-          path: target/release/*.exe
+          if-no-files-found: error
+          path: |
+            target/release/*.exe
+            research-lock.json

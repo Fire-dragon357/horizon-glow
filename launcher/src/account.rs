@@ -919,12 +919,12 @@ impl Secrets {
             AccountProvider::Microsoft
         }
     }
+}
 
-    pub fn provider_for(store: &dyn SecretStore, uuid: &str) -> AccountProvider {
-        secrets_in(store, uuid)
-            .map(|secrets| secrets.provider())
-            .unwrap_or(AccountProvider::Microsoft)
-    }
+pub fn provider_for(store: &dyn SecretStore, uuid: &str) -> AccountProvider {
+    secrets_in(store, uuid)
+        .map(|secrets| secrets.provider())
+        .unwrap_or(AccountProvider::Microsoft)
 }
 
 /// Ely credentials are kept only for the Ely access token; the password is never stored.
@@ -940,13 +940,13 @@ pub fn sign_in_ely(username: &str, password: &str) -> Result<(Account, Secrets),
     getrandom::fill(&mut client).map_err(|e| e.to_string())?;
     let client_token = format!(
         "horizon-{}",
-        client.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        client
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     );
     let (status, v) = send(
-        request_to(
-            "POST",
-            "https://authserver.ely.by/api/authenticate",
-        ),
+        request_to("POST", "https://authserver.ely.by/api/authenticate"),
         Some(Body::Json(json!({
             "username": username,
             "password": password,
@@ -972,8 +972,7 @@ pub fn sign_in_ely(username: &str, password: &str) -> Result<(Account, Secrets),
         .ok_or("Ely.by did not return a profile UUID.")?
         .replace('-', "")
         .to_lowercase();
-    let name = str_field(profile, "name")
-        .ok_or("Ely.by did not return a profile name.")?;
+    let name = str_field(profile, "name").ok_or("Ely.by did not return a profile name.")?;
     if parse_uuid(&uuid).is_none() {
         return Err("Ely.by returned an invalid profile UUID.".into());
     }
@@ -1008,17 +1007,10 @@ pub fn offline_account(username: &str) -> Result<(Account, Secrets), String> {
     if name.is_empty() {
         return Err("Enter an offline username.".into());
     }
-    if name.chars().count() > 16
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if name.chars().count() > 16 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err("Use 1 to 16 letters, numbers or underscores for the offline username.".into());
     }
-    let uuid = format!(
-        "{:032x}",
-        horizon_platform::protocol::offline_uuid(name)
-    );
+    let uuid = format!("{:032x}", horizon_platform::protocol::offline_uuid(name));
     let account = Account {
         uuid,
         name: name.to_string(),
@@ -1170,11 +1162,14 @@ fn check_with(
 ) -> Check {
     match secrets.provider() {
         AccountProvider::Offline | AccountProvider::Ely => {
-            return Check::Owns(account.clone(), Secrets {
-                owns: true,
-                owns_checked_at: now(),
-                ..secrets
-            });
+            return Check::Owns(
+                account.clone(),
+                Secrets {
+                    owns: true,
+                    owns_checked_at: now(),
+                    ..secrets
+                },
+            );
         }
         AccountProvider::Microsoft => {}
     }
@@ -3188,8 +3183,10 @@ pub fn write_session_file(
     };
     let body = json!({
         "name": account.name,
+        "username": account.name,
         "uuid": account.uuid,
         "access_token": secrets.minecraft_token,
+        "accessToken": secrets.minecraft_token,
         "user_type": user_type,
         "xuid": secrets.xuid,
     });

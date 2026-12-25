@@ -1704,7 +1704,7 @@ fn session_files_are_private_and_complete() {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(
         v,
-        json!({"name": "Notch", "uuid": UUID, "access_token": "mc-token", "user_type": "msa", "xuid": "25"})
+        json!({"name": "Notch", "username": "Notch", "uuid": UUID, "access_token": "mc-token", "accessToken": "mc-token", "user_type": "msa", "xuid": "25"})
     );
     // The refresh token never leaves the keychain.
     assert!(!v.to_string().contains("\"r\""));
